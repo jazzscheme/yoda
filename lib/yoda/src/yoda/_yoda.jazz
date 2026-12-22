@@ -1,0 +1,14 @@
+;;;==============
+;;;  JazzScheme
+;;;==============
+;;;
+;;;; Yoda
+;;;
+
+
+(module yoda jazz
+
+
+(definition protected (ready-yoda)
+  (tell 'yoda 'ready!)
+  (exit)))

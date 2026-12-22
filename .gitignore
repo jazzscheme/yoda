@@ -1,0 +1,10 @@
+/bin
+/binaries
+/build
+/cache
+/gambit
+/jazz
+/.jaz
+/.jazzini
+.configuration
+.DS_Store

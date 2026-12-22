@@ -1,0 +1,22 @@
+(package yoda
+  
+  (title "Yoda")
+  (description "AI coding")
+  (authors "Guillaume Cartier" "Gemini")
+  (stage alpha)
+  (root "src")
+  (products (yoda (title "Worker")
+                  (run yoda.run)
+                  (build (yoda executable: "yoda" resources: "resources"))
+                  (update yoda
+                          yoda.process
+                          yoda.run)
+                  (dependencies scheme
+                                jazz
+                                jazz.ai
+                                jazz.debuggee
+                                jazz.debugger
+                                jazz.evaluate
+                                jazz.io
+                                jazz.platform)))
+  (project ".project"))

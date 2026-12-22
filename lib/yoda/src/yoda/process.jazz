@@ -1,0 +1,30 @@
+;;;==============
+;;;  JazzScheme
+;;;==============
+;;;
+;;;; Yoda Process
+;;;
+
+
+(module yoda.process jazz
+
+
+(import (jazz.process)
+        (yoda))
+
+
+;;;
+;;;; Process
+;;;
+
+
+(class Yoda-Process extends Process
+
+  
+  (method override (process-name self)
+    "Yoda")
+  
+  
+  (method override (conclude-process self)
+    (nextmethod self)
+    (ready-yoda))))

@@ -1,0 +1,19 @@
+;;;==============
+;;;  JazzScheme
+;;;==============
+;;;
+;;;; Project
+;;;
+
+
+(data jazz.ide.data.project
+
+
+(import (jazz.project)
+        (jazz.editor.jazz))
+
+
+(form
+  (<Project> name: yoda description-file: {File :context ".repository"} active-project: Yoda depot-directory: {Directory :context}
+    (<*>                tag-reference: {File :context "jazz" ".project"})
+    (<*>                tag-reference: {File :context "lib" ".project"}))))

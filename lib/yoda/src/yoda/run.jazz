@@ -1,0 +1,21 @@
+;;;==============
+;;;  JazzScheme
+;;;==============
+;;;
+;;;; Yoda Run
+;;;
+
+
+(module yoda.run jazz
+
+
+(import (jazz.process)
+        (yoda.process))
+
+
+(definition (run-yoda descriptor)
+  (boot-environment (new Yoda-Process)))
+
+
+(register-product-run 'yoda
+  run-yoda))
