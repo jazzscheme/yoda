@@ -470,8 +470,13 @@
                                              (cons "target" (cadr item))
                                              (cons "observation" observation)))))
       on-tokens:
-        (lambda (tokens)
-          (send-sse-event client-port "tokens" (list->table (list (cons "tokens" tokens)))))
+        (lambda (final-tokens prompt-toks cached-toks output-toks cost)
+          (send-sse-event client-port "tokens"
+                          (list->table (list (cons "tokens" final-tokens)
+                                             (cons "prompt_tokens" (or prompt-toks 0))
+                                             (cons "cached_tokens" (or cached-toks 0))
+                                             (cons "output_tokens" (or output-toks 0))
+                                             (cons "cost" (or cost 0.0))))))
       on-complete:
         (lambda (answer id hist)
           (format :console "Yoda complete: {a} chars answer{%}" (string-length (or answer "")))
