@@ -441,7 +441,7 @@
           (let ((dirs (map (lambda (pair) (new Directory (tokenise-filename (cdr pair)))) aggregated-roots)))
             (set-search-roots dirs)))
         (set! system (build-yoda-system-prompt context-names (or system (coding-agent-system-prompt))))))
-    (format :console "Yoda chat starting: {a} chars prompt, model={a}~%" (string-length prompt) model)
+    (format :console "Yoda chat starting: {a} chars prompt, model={a}{%}" (string-length prompt) model)
     (send-sse-header client-port)
     (send-sse-event client-port "status" (list->table (list (cons "status" "started"))))
     (gemini-agent-query
@@ -452,19 +452,19 @@
       response-id: response-id
       on-status:
         (lambda (msg)
-          (format :console "Yoda status: {a}~%" msg)
+          (format :console "Yoda status: {a}{%}" msg)
           (send-sse-event client-port "status" (list->table (list (cons "status" msg)))))
       on-thought:
         (lambda (thought)
-          (format :console "Yoda thought: {a}~%" thought)
+          (format :console "Yoda thought: {a}{%}" thought)
           (send-sse-event client-port "thought" (list->table (list (cons "text" thought)))))
       on-action:
         (lambda (action-table)
-          (format :console "Yoda action: {a}~%" (table->list action-table))
+          (format :console "Yoda action: {a}{%}" (table->list action-table))
           (send-sse-event client-port "action" action-table))
       on-observation:
         (lambda (item observation)
-          (format :console "Yoda observation: {a}~%" (car item))
+          (format :console "Yoda observation: {a}{%}" (car item))
           (send-sse-event client-port "observation"
                           (list->table (list (cons "action" (car item))
                                              (cons "target" (cadr item))
@@ -474,7 +474,7 @@
           (send-sse-event client-port "tokens" (list->table (list (cons "tokens" tokens)))))
       on-complete:
         (lambda (answer id hist)
-          (format :console "Yoda complete: {a} chars answer~%" (string-length (or answer "")))
+          (format :console "Yoda complete: {a} chars answer{%}" (string-length (or answer "")))
           (send-sse-event client-port "complete"
                           (list->table (list (cons "answer" answer)
                                              (cons "id" id)
@@ -494,7 +494,7 @@
          (system (table-ref body-json "system" #f)))
     (when (or (pair? context-names) (string? context-names))
       (set! system (build-yoda-system-prompt context-names (or system (coding-agent-system-prompt)))))
-    (format :console "Yoda compact starting, response-id={a}~%" response-id)
+    (format :console "Yoda compact starting, response-id={a}{%}" response-id)
     (send-sse-header client-port)
     (send-sse-event client-port "status" (list->table (list (cons "status" "compacting"))))
     (receive (summary-text new-resp-id total-toks summary-toks)
@@ -506,7 +506,7 @@
                on-status:
                  (lambda (msg)
                    (send-sse-event client-port "status" (list->table (list (cons "status" msg))))))
-      (format :console "Yoda compact complete: summary-tokens={a}~%" summary-toks)
+      (format :console "Yoda compact complete: summary-tokens={a}{%}" summary-toks)
       (send-sse-event client-port "compact-complete"
                       (list->table (list (cons "summary" summary-text)
                                          (cons "id" new-resp-id)
@@ -620,7 +620,7 @@
                  (headers (read-http-headers client-port))
                  (content-len-str (cond ((assoc "content-length" headers) => cdr) (else #f)))
                  (content-len (if content-len-str (string->number content-len-str) 0)))
-            (format :console "Yoda request: {a} {a}~%" method path)
+            (format :console "Yoda request: {a} {a}{%}" method path)
             (cond
               ;; Preflight CORS
               ((equal? method "OPTIONS")

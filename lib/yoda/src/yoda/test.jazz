@@ -32,7 +32,7 @@
                 (format :console "Health response received: {a} lines~%" (length lines)))
             (loop (cons line lines))))))
     (stop-yoda-server)
-    (format :console "Yoda tests passed successfully!~%")))
+    (format :console "All yoda tests passed successfully!~%")))
 
 
 (test))

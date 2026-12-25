@@ -170,6 +170,7 @@
                      "Run a JazzScheme product test or a .jazz test script synchronously to completion and return its output. target is required."
                      (list (cons "target" (gemini-string-param "Product name such as ai or agent, or a .jazz file path such as experiments/actions/hello.jazz")))
                      '("target"))
+    @commented-out-jedi-embedded
     (gemini-function "debug_process"
                      "Debug a JazzScheme product or .jazz script asynchronously as a live debuggee attached to the debugger at port 55000 (or specified port)."
                      (list (cons "target" (gemini-string-param "Product name such as yoda, or a .jazz file path"))
@@ -189,10 +190,12 @@
                      (list (cons "args" (gemini-string-param "Git arguments (e.g. 'status', 'log -n 5', 'diff')"))
                            (cons "dir" (gemini-string-param "Repository directory path")))
                      '("args" "dir"))
+    @commented-out-jedi-embedded
     (gemini-function "search_definitions"
                      "Search definition names in the JazzScheme catalog using an Alex Shinn irregex pattern. Use only for JazzScheme/Lisp code."
                      (list (cons "pattern" (gemini-string-param "Alex Shinn irregex pattern to search definition names")))
                      '("pattern"))
+    @commented-out-jedi-embedded
     (gemini-function "search_references"
                      "Search reference occurrences in the JazzScheme catalog using an Alex Shinn irregex pattern. Use only for JazzScheme/Lisp code."
                      (list (cons "pattern" (gemini-string-param "Alex Shinn irregex pattern to search reference occurrences")))
@@ -202,10 +205,12 @@
                      (list (cons "args" (gemini-string-param "gsc command line arguments (e.g. \"-c foo.scm\" or \"-e \\\"(pp 123)\\\"\")"))
                            (cons "dir" (gemini-string-param "Optional working directory path")))
                      '("args"))
+    @commented-out-jedi-embedded
     (gemini-function "debug_processes"
                      "List all active debuggee processes currently attached to the debugger, including thread counts and any stopped threads (with crash/breakpoint reasons)."
                      '()
                      '())
+    @commented-out-jedi-embedded
     (gemini-function "debug_stack"
                      "Inspect the call stack of a stopped thread in a debuggee process."
                      (list (cons "process" (gemini-string-param "Process title (e.g. \"yoda.lab\")"))
@@ -214,10 +219,12 @@
                            (cons "frame_count" (gemini-int-param "Number of frames to return"))
                            (cons "include_variables" (gemini-bool-param "Whether to include local variables for each frame")))
                      '("process" "thread" "start_frame" "frame_count" "include_variables"))
+    @commented-out-jedi-embedded
     (gemini-function "debug_quit"
                      "Terminate and quit a running debuggee process."
                      (list (cons "process" (gemini-string-param "Process title (e.g. \"yoda.lab\")")))
                      '("process"))
+    @commented-out-jedi-embedded
     (gemini-function "debug_evaluate"
                      "Evaluate a JazzScheme expression or definition in an active debuggee process (equivalent to Jedi's Ctrl-Enter). Note: In Jazz syntax, top-level evaluation requires a container. When evaluating definitions or code extracted from a source file, include its enclosing (module ...) and (class ...) wrappers. For standalone expressions or ad-hoc queries like (+ 1 2), wrap them in an anonymous script container: (script jazz (+ 1 2)) or (script jazz (import (jazz.io)) ...)."
                      (list (cons "process" (gemini-string-param "Process title (e.g. \"yoda.lab\") or cookie"))
@@ -1084,7 +1091,7 @@
          (extra-args (if (list? arguments) arguments '()))
          (file-target? (or (string-ends-with? target-str ".jazz")
                            (string-ends-with? target-str ".scm")
-                           (string-search target-str "/")))
+                           (string-search "/" target-str)))
          (args (if file-target?
                    (let ((resolved (gemini-resolve-file target-str)))
                      `("-:d-aq"
@@ -1196,7 +1203,7 @@
          (live-debuggers? (pair? (get-debuggers)))
          (file-target? (or (string-ends-with? target-str ".jazz")
                            (string-ends-with? target-str ".scm")
-                           (string-search target-str "/")))
+                           (string-search "/" target-str)))
          (args (if file-target?
                    (let ((resolved (gemini-resolve-file target-str)))
                      `(,(parse resolved)
@@ -1694,7 +1701,7 @@
   (string-append
     "Protocol:\n"
     "The runtime declares your tools with a JSON Schema. Call those functions directly. Do not wrap calls in JSON, and do not invent names.\n"
-    "The declared tools are: grep, read, replace, write, move_file, delete_file, run_test, debug_process, locate, list_directory, git, search_definitions, search_references, gsc.\n"
+    "The declared tools are: grep, read, replace, write, move_file, delete_file, run_test, locate, list_directory, git, gsc.\n"
     "To search definition symbols in the Lisp catalog use search_definitions. To search symbol references use search_references. To search raw text, string literals, comments, or non-Lisp files use grep. To find files by name use locate.\n"
     "\n"
     "Creating or editing files MUST be done with write or replace.\n"
