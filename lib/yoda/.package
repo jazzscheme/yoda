@@ -5,8 +5,9 @@
   (authors "Guillaume Cartier" "Gemini")
   (stage alpha)
   (root "src")
-  (products (yoda (title "Worker")
+  (products (yoda (title "Yoda")
                   (run yoda.run)
+                  (test yoda.test)
                   (build (yoda executable: "yoda" resources: "resources"))
                   (update yoda
                           yoda.process

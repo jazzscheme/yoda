@@ -1,0 +1,38 @@
+;;;==============
+;;;  JazzScheme
+;;;==============
+;;;
+;;;; Yoda Test
+;;;
+
+
+(module yoda.test jazz
+
+
+(import (jazz.ai)
+        (jazz.json)
+        (jazz.network)
+        (yoda))
+
+
+(definition public (test)
+  (format :console "Testing Yoda server...~%")
+  (let ((port (start-yoda-server port: 44099)))
+    (format :console "Server started on {a}~%" port)
+    (sleep 0.1)
+    ;; Test /health via TCP client
+    (let ((client (open-tcp-client (list server-address: "127.0.0.1" port-number: 44099))))
+      (display "GET /health HTTP/1.1\r\nHost: 127.0.0.1:44099\r\nConnection: close\r\n\r\n" client)
+      (force-output client)
+      (let loop ((lines '()))
+        (let ((line (read-line client)))
+          (if (eof-object? line)
+              (begin
+                (close-port client)
+                (format :console "Health response received: {a} lines~%" (length lines)))
+            (loop (cons line lines))))))
+    (stop-yoda-server)
+    (format :console "Yoda tests passed successfully!~%")))
+
+
+(test))

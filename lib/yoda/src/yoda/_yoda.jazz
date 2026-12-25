@@ -2,13 +2,726 @@
 ;;;  JazzScheme
 ;;;==============
 ;;;
-;;;; Yoda
+;;;; Yoda Daemon
 ;;;
 
 
 (module yoda jazz
 
 
+(import (jazz.ai)
+        (jazz.io)
+        (jazz.json)
+        (jazz.network)
+        (time))
+
+
+(definition public default-yoda-port
+  44044)
+
+(definition *yoda-server-port*
+  #f)
+
+(definition *yoda-running?*
+  #f)
+
+
+;;;
+;;;; HTTP Helpers
+;;;
+
+(definition (trim-cr line)
+  (let ((len (string-length line)))
+    (if (and (> len 0) (char=? (string-ref line (- len 1)) #\return))
+        (substring line 0 (- len 1))
+      line)))
+
+
+(definition (read-http-headers port)
+  (let loop ((headers '()))
+    (let ((raw-line (read-line port)))
+      (if (eof-object? raw-line)
+          (reverse headers)
+        (let ((line (trim-cr raw-line)))
+          (if (equal? line "")
+              (reverse headers)
+            (let ((colon (string-find line #\:)))
+              (if colon
+                  (let ((key (downcase (trim-whitespace (substring line 0 colon))))
+                        (val (trim-whitespace (substring line (+ colon 1) (string-length line)))))
+                    (loop (cons (cons key val) headers)))
+                (loop headers)))))))))
+
+
+(definition (read-http-body port length)
+  (if (or (not length) (<= length 0))
+      ""
+    (let ((buf (make-string length)))
+      (let loop ((offset 0))
+        (if (< offset length)
+            (let ((n (read-substring buf offset length port)))
+              (if (or (eof-object? n) (= n 0))
+                  (substring buf 0 offset)
+                (loop (+ offset n))))
+          buf)))))
+
+
+(definition (send-http-cors-headers port)
+  (display "Access-Control-Allow-Origin: *\r\n" port)
+  (display "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" port)
+  (display "Access-Control-Allow-Headers: Content-Type, Authorization\r\n" port))
+
+
+(definition (send-json-response port status-code body-table)
+  (let ((json-str (json->string body-table)))
+    (display (format "HTTP/1.1 {a} OK\r\n" status-code) port)
+    (send-http-cors-headers port)
+    (display "Content-Type: application/json; charset=utf-8\r\n" port)
+    (display (format "Content-Length: {a}\r\n" (string-length json-str)) port)
+    (display "Connection: close\r\n\r\n" port)
+    (display json-str port)
+    (force-output port)))
+
+
+(definition (send-sse-header port)
+  (display "HTTP/1.1 200 OK\r\n" port)
+  (send-http-cors-headers port)
+  (display "Content-Type: text/event-stream; charset=utf-8\r\n" port)
+  (display "Cache-Control: no-cache\r\n" port)
+  (display "Connection: close\r\n\r\n" port)
+  (force-output port))
+
+
+(definition (print-flat-json json port)
+  (define json-escape-sequences
+    '((#\slash . "\\/")
+      (#\backslash . "\\\\")
+      (#\" . "\\\"")
+      (#\newline . "\\n")
+      (#\page . "\\f")
+      (#\backspace . "\\b")
+      (#\return . "\\r")
+      (#\tab . "\\t")))
+  
+  (define (print-string string)
+    (write-char #\" port)
+    (let ((reader (open-input-string string)))
+      (let (iterate (c (read-char reader)))
+        (unless (eof-object? c)
+          (let ((escape-sequence (assq-value c json-escape-sequences #f)))
+            (cond (escape-sequence
+                   (display escape-sequence port))
+                  ((> (char->integer c) 127)
+                   (let* ((hex (number->string (char->integer c) 16))
+                          (padded (string-append (make-string (max 0 (- 4 (string-length hex))) #\0) hex)))
+                     (display (string-append "\\u" padded) port)))
+                  (else
+                   (write-char c port))))
+          (iterate (read-char reader)))))
+    (write-char #\" port))
+  
+  (define (print obj)
+    (cond ((eq? obj #f) (display "false" port))
+          ((eq? obj #t) (display "true" port))
+          ((null? obj) (display "null" port))
+          ((string? obj) (print-string obj))
+          ((symbol? obj) (print-string (symbol->string obj)))
+          ((date? obj) (print-string (date->string obj "~Y/~m/~d")))
+          ((number? obj) (cond ((integer? obj)
+                                (if (exact? obj)
+                                    (write obj port)
+                                  (write (inexact->exact obj) port)))
+                               (else
+                                (write obj port))))
+          ((pair? obj) (print-sequence obj for-each))
+          ((vector? obj) (print-sequence obj vector-for-each))
+          ((table? obj) (print-object obj))
+          (else
+           (error "Unsupported json object {a}" obj))))
+  
+  (define (print-sequence obj iterator-func)
+    (display "[" port)
+    (let ((first? #t))
+      (iterator-func (lambda (element)
+                       (if first?
+                           (set! first? #f)
+                         (display "," port))
+                       (print element))
+                     obj))
+    (display "]" port))
+  
+  (define (print-object obj)
+    (display "{" port)
+    (let ((first? #t))
+      (for-each (lambda (pair)
+                  (bind (key . value) pair
+                    (if first?
+                        (set! first? #f)
+                      (display "," port))
+                    (print-string key)
+                    (display ":" port)
+                    (print value)))
+                (table->list obj)))
+    (display "}" port))
+  
+  (print json))
+
+
+(definition (flat-json->string json)
+  (let ((output (open-output-string)))
+    (print-flat-json json output)
+    (get-output-string output)))
+
+
+(definition (send-sse-event port event data-table)
+  (display (format "event: {a}\r\n" event) port)
+  (display (format "data: {a}\r\n\r\n" (flat-json->string data-table)) port)
+  (force-output port))
+
+
+;;;
+;;;; Context & Knowledge Resolution
+;;;
+
+(definition (find-yoda-contexts-directory)
+  (let ((dir {Directory Home ".yoda" "contexts"}))
+    (unless (exists? dir)
+      (create-directories dir))
+    dir))
+
+
+(definition (find-yoda-references-directory)
+  (let ((dir {Directory Home ".yoda" "references"}))
+    (unless (exists? dir)
+      (create-directories dir))
+    dir))
+
+
+(definition (get-yoda-context-content name)
+  (if name
+      (let* ((filename (if (string-ends-with? name ".md") name (string-append name ".md")))
+             (file (new-file (find-yoda-contexts-directory) filename)))
+        (if (exists? file)
+            (call-with-input-file (path-settings file char-encoding: 'UTF)
+              (lambda (port) (read-line port #f)))
+          #f))
+    #f))
+
+
+(definition (get-yoda-reference-content name)
+  (if name
+      (let* ((filename (if (string-ends-with? name ".md") name (string-append name ".md")))
+             (file (new-file (find-yoda-references-directory) filename)))
+        (if (exists? file)
+            (call-with-input-file (path-settings file char-encoding: 'UTF)
+              (lambda (port) (read-line port #f)))
+          #f))
+    #f))
+
+
+(definition (extract-roots-from-text text)
+  (if (not text)
+      '()
+    (let ((lines (split-lines text))
+          (roots '())
+          (in-roots? #f))
+      (for-each
+        (lambda (line)
+          (let ((trimmed (trim-whitespace line)))
+            (cond ((starts-with? trimmed "## Roots & Repositories")
+                   (set! in-roots? #t))
+                  ((and in-roots? (starts-with? trimmed "## "))
+                   (set! in-roots? #f))
+                  ((and in-roots? (starts-with? trimmed "- **"))
+                   (let ((colon (string-search trimmed ":")))
+                     (when colon
+                       (let* ((name-part (subseq trimmed 4 colon))
+                              (name-end (string-search name-part "**"))
+                              (root-name (if name-end (subseq name-part 0 name-end) name-part))
+                              (val-part (trim-whitespace (subseq trimmed (+ colon 1))))
+                              (tick1 (string-search val-part "`"))
+                              (clean-name (trim-whitespace root-name)))
+                         (unless (or (equal? clean-name "contexts") (equal? clean-name "references"))
+                           (if tick1
+                               (let* ((after-tick1 (subseq val-part (+ tick1 1)))
+                                      (tick2 (string-search after-tick1 "`")))
+                                 (when tick2
+                                   (let ((path (subseq after-tick1 0 tick2)))
+                                     (set! roots (cons (cons clean-name (trim-whitespace path)) roots)))))
+                             (let* ((parts (split val-part #\space))
+                                    (path (if (pair? parts) (car parts) val-part)))
+                               (set! roots (cons (cons clean-name (trim-whitespace path)) roots))))))))))))
+        lines)
+      (reverse roots))))
+
+
+(definition (clean-context-token str)
+  (let* ((t (trim-whitespace str))
+         (no-prefix (cond ((starts-with? t "- ") (trim-whitespace (subseq t 2 (string-length t))))
+                          ((starts-with? t "* ") (trim-whitespace (subseq t 2 (string-length t))))
+                          (else t)))
+         (clean (let ((tick1 (string-search no-prefix "`")))
+                  (if tick1
+                      (let* ((rest (subseq no-prefix (+ tick1 1) (string-length no-prefix)))
+                             (tick2 (string-search rest "`")))
+                        (if tick2
+                            (subseq rest 0 tick2)
+                          no-prefix))
+                    (let ((colon (string-search no-prefix ":")))
+                      (if colon
+                          (trim-whitespace (subseq no-prefix 0 colon))
+                        no-prefix)))))
+         (token (trim-whitespace clean))
+         (base (cond ((ends-with? token ",") (trim-whitespace (subseq token 0 (- (string-length token) 1))))
+                     ((ends-with? token ";") (trim-whitespace (subseq token 0 (- (string-length token) 1))))
+                     (else token))))
+    (if (string-ends-with? base ".md")
+        base
+      (string-append base ".md"))))
+
+
+(definition (extract-contexts-from-text text)
+  (if (not text)
+      '()
+    (let ((lines (split-lines text))
+          (contexts '())
+          (in-contexts-section? #f))
+      (for-each
+        (lambda (line)
+          (let* ((trimmed (trim-whitespace line))
+                 (raw-indent (let loop ((i 0))
+                               (if (and (< i (string-length line)) (char=? (string-ref line i) #\space))
+                                   (loop (+ i 1))
+                                 i))))
+            (cond ((starts-with? trimmed "## ")
+                   (set! in-contexts-section? #f))
+                  ((starts-with? trimmed "- **contexts**:")
+                   (set! in-contexts-section? #t)
+                   (let ((colon (string-search trimmed ":")))
+                     (when colon
+                       (let ((val (trim-whitespace (subseq trimmed (+ colon 1) (string-length trimmed)))))
+                         (when (and (> (string-length val) 0) (not (starts-with? val "/")))
+                           (let ((parts (split val ",")))
+                             (for-each
+                               (lambda (p)
+                                 (let ((name (clean-context-token p)))
+                                   (when (and (> (string-length name) 3) (not (member name contexts)))
+                                     (set! contexts (cons name contexts)))))
+                               parts)))))))
+                  ((and in-contexts-section? (starts-with? trimmed "- **"))
+                   (set! in-contexts-section? #f))
+                  ((and in-contexts-section? (>= raw-indent 2) (or (starts-with? trimmed "- ") (starts-with? trimmed "* ")))
+                   (let ((name (clean-context-token trimmed)))
+                     (when (and (> (string-length name) 3) (not (member name contexts)))
+                       (set! contexts (cons name contexts)))))
+                  ((and in-contexts-section? (not (starts-with? trimmed "-")) (not (starts-with? trimmed "*")) (> (string-length trimmed) 0))
+                   (set! in-contexts-section? #f)))))
+        lines)
+      (reverse contexts))))
+
+
+(definition (extract-references-from-text text)
+  (if (not text)
+      '()
+    (let ((lines (split-lines text))
+          (refs '())
+          (in-refs-section? #f))
+      (for-each
+        (lambda (line)
+          (let* ((trimmed (trim-whitespace line))
+                 (raw-indent (let loop ((i 0))
+                               (if (and (< i (string-length line)) (char=? (string-ref line i) #\space))
+                                   (loop (+ i 1))
+                                 i))))
+            (cond ((starts-with? trimmed "## ")
+                   (set! in-refs-section? #f))
+                  ((starts-with? trimmed "- **references**:")
+                   (set! in-refs-section? #t)
+                   (let ((colon (string-search trimmed ":")))
+                     (when colon
+                       (let ((val (trim-whitespace (subseq trimmed (+ colon 1) (string-length trimmed)))))
+                         (when (and (> (string-length val) 0) (not (starts-with? val "/")))
+                           (let ((parts (split val ",")))
+                             (for-each
+                               (lambda (p)
+                                 (let ((name (clean-context-token p)))
+                                   (when (and (> (string-length name) 3) (not (member name refs)))
+                                     (set! refs (cons name refs)))))
+                               parts)))))))
+                  ((and in-refs-section? (starts-with? trimmed "- **"))
+                   (set! in-refs-section? #f))
+                  ((and in-refs-section? (>= raw-indent 2) (or (starts-with? trimmed "- ") (starts-with? trimmed "* ")))
+                   (let ((name (clean-context-token trimmed)))
+                     (when (and (> (string-length name) 3) (not (member name refs)))
+                       (set! refs (cons name refs)))))
+                  ((and in-refs-section? (not (starts-with? trimmed "-")) (not (starts-with? trimmed "*")) (> (string-length trimmed) 0))
+                   (set! in-refs-section? #f)))))
+        lines)
+      (reverse refs))))
+
+
+(definition (resolve-yoda-contexts initial-names)
+  (let ((names (cond ((not initial-names) '())
+                     ((string? initial-names) (list initial-names))
+                     ((list? initial-names) initial-names)
+                     (else '())))
+        (resolved-contexts '())
+        (resolved-references '())
+        (aggregated-roots '())
+        (visited-contexts '())
+        (visited-refs '()))
+    (letrec ((visit-context
+               (lambda (raw-name)
+                 (let* ((cname (if (string-ends-with? raw-name ".md") raw-name (string-append raw-name ".md"))))
+                   (unless (member cname visited-contexts)
+                     (set! visited-contexts (cons cname visited-contexts))
+                     (let ((content (get-yoda-context-content cname)))
+                       (when content
+                         (let ((dep-ctxs (extract-contexts-from-text content))
+                               (dep-refs (extract-references-from-text content))
+                               (roots (extract-roots-from-text content)))
+                           (for-each visit-context dep-ctxs)
+                           (for-each visit-reference dep-refs)
+                           (for-each
+                             (lambda (r)
+                               (unless (assoc (car r) aggregated-roots)
+                                 (set! aggregated-roots (cons r aggregated-roots))))
+                             roots)
+                           (set! resolved-contexts (cons (cons cname content) resolved-contexts)))))))))
+             (visit-reference
+               (lambda (raw-ref)
+                 (let* ((rname (if (string-ends-with? raw-ref ".md") raw-ref (string-append raw-ref ".md"))))
+                   (unless (member rname visited-refs)
+                     (set! visited-refs (cons rname visited-refs))
+                     (let ((content (get-yoda-reference-content rname)))
+                       (when content
+                         (set! resolved-references (cons (cons rname content) resolved-references)))))))))
+      (for-each visit-context names)
+      (values (reverse resolved-contexts)
+              (reverse resolved-references)
+              (reverse aggregated-roots)))))
+
+
+(definition (build-yoda-system-prompt initial-names (base-prompt #f))
+  (receive (resolved-contexts resolved-references aggregated-roots)
+           (resolve-yoda-contexts initial-names)
+    (let ((parts '()))
+      (when base-prompt
+        (set! parts (cons base-prompt parts)))
+      (when (pair? resolved-references)
+        (for-each
+          (lambda (pair)
+            (set! parts (cons (format "=== FOUNDATION REFERENCE: {a} ===\n{a}\n=================================" (car pair) (cdr pair)) parts)))
+          resolved-references))
+      (when (pair? resolved-contexts)
+        (for-each
+          (lambda (pair)
+            (set! parts (cons (format "=== ATTACHED LIVING CONTEXT: {a} ===\n{a}\n====================================" (car pair) (cdr pair)) parts)))
+          resolved-contexts))
+      (if (null? parts)
+          (or base-prompt "")
+        (join (reverse parts) "\n\n")))))
+
+
+;;;
+;;;; Chat Handling
+;;;
+
+(definition (handle-chat-request client-port body-json)
+  (let* ((prompt (table-ref body-json "prompt" ""))
+         (model (table-ref body-json "model" "gemini-3.8-flash"))
+         (system (table-ref body-json "system" #f))
+         (context-names (or (table-ref body-json "context_names" #f)
+                            (table-ref body-json "contextIds" #f)))
+         (effort (table-ref body-json "effort" 'low))
+         (response-id (table-ref body-json "response_id" #f)))
+    (when (or (pair? context-names) (string? context-names))
+      (receive (resolved-ctxs resolved-refs aggregated-roots) (resolve-yoda-contexts context-names)
+        (when (pair? aggregated-roots)
+          (let ((dirs (map (lambda (pair) (new Directory (tokenise-filename (cdr pair)))) aggregated-roots)))
+            (set-search-roots dirs)))
+        (set! system (build-yoda-system-prompt context-names (or system (coding-agent-system-prompt))))))
+    (format :console "Yoda chat starting: {a} chars prompt, model={a}~%" (string-length prompt) model)
+    (send-sse-header client-port)
+    (send-sse-event client-port "status" (list->table (list (cons "status" "started"))))
+    (gemini-agent-query
+      prompt
+      model: model
+      system: (or system (coding-agent-system-prompt))
+      effort: (string->symbol (format "{a}" effort))
+      response-id: response-id
+      on-status:
+        (lambda (msg)
+          (format :console "Yoda status: {a}~%" msg)
+          (send-sse-event client-port "status" (list->table (list (cons "status" msg)))))
+      on-thought:
+        (lambda (thought)
+          (format :console "Yoda thought: {a}~%" thought)
+          (send-sse-event client-port "thought" (list->table (list (cons "text" thought)))))
+      on-action:
+        (lambda (action-table)
+          (format :console "Yoda action: {a}~%" (table->list action-table))
+          (send-sse-event client-port "action" action-table))
+      on-observation:
+        (lambda (item observation)
+          (format :console "Yoda observation: {a}~%" (car item))
+          (send-sse-event client-port "observation"
+                          (list->table (list (cons "action" (car item))
+                                             (cons "target" (cadr item))
+                                             (cons "observation" observation)))))
+      on-tokens:
+        (lambda (tokens)
+          (send-sse-event client-port "tokens" (list->table (list (cons "tokens" tokens)))))
+      on-complete:
+        (lambda (answer id hist)
+          (format :console "Yoda complete: {a} chars answer~%" (string-length (or answer "")))
+          (send-sse-event client-port "complete"
+                          (list->table (list (cons "answer" answer)
+                                             (cons "id" id)
+                                             (cons "history" hist))))))))
+
+
+;;;
+;;;; Compaction Handling
+;;;
+
+(definition (handle-compact-request client-port body-json)
+  (let* ((prompt (table-ref body-json "prompt" "Compact context."))
+         (response-id (table-ref body-json "response_id" #f))
+         (effort (table-ref body-json "effort" 'low))
+         (context-names (or (table-ref body-json "context_names" #f)
+                            (table-ref body-json "contextIds" #f)))
+         (system (table-ref body-json "system" #f)))
+    (when (or (pair? context-names) (string? context-names))
+      (set! system (build-yoda-system-prompt context-names (or system (coding-agent-system-prompt)))))
+    (format :console "Yoda compact starting, response-id={a}~%" response-id)
+    (send-sse-header client-port)
+    (send-sse-event client-port "status" (list->table (list (cons "status" "compacting"))))
+    (receive (summary-text new-resp-id total-toks summary-toks)
+             (gemini-agent-compact
+               prompt
+               response-id: response-id
+               effort: (string->symbol (format "{a}" effort))
+               system: (or system (coding-agent-system-prompt))
+               on-status:
+                 (lambda (msg)
+                   (send-sse-event client-port "status" (list->table (list (cons "status" msg))))))
+      (format :console "Yoda compact complete: summary-tokens={a}~%" summary-toks)
+      (send-sse-event client-port "compact-complete"
+                      (list->table (list (cons "summary" summary-text)
+                                         (cons "id" new-resp-id)
+                                         (cons "total_tokens" (or total-toks 0))
+                                         (cons "summary_tokens" (or summary-toks 0))))))))
+
+
+;;;
+;;;; Sessions Persistence
+;;;
+
+(definition (find-yoda-sessions-directory)
+  (let ((dir {Directory Home ".yoda" "sessions"}))
+    (unless (exists? dir)
+      (create-directories dir))
+    dir))
+
+
+(definition (find-yoda-trash-directory)
+  (let ((dir {Directory Home ".yoda" "trash"}))
+    (unless (exists? dir)
+      (create-directories dir))
+    dir))
+
+
+(definition (session-file-path session-id)
+  (new-file (find-yoda-sessions-directory) (string-append session-id ".json")))
+
+
+(definition (trash-file-path session-id)
+  (new-file (find-yoda-trash-directory) (string-append session-id ".json")))
+
+
+(definition (handle-get-sessions client-port)
+  (let* ((dir (find-yoda-sessions-directory))
+         (files (collect-files dir (lambda (f) (extension=? (get-extension f) "json"))))
+         (sorted (sort > files key: get-last-modification-seconds))
+         (summaries
+           (let loop ((scan sorted) (acc '()))
+             (if (null? scan)
+                 (reverse acc)
+               (let* ((file (car scan))
+                      (content (call-with-input-file (path-settings file char-encoding: 'UTF)
+                                 (lambda (p) (read-line p #f)))))
+                 (if (and content (> (string-length content) 0))
+                     (let* ((parsed (with-exception-catcher (lambda (e) #f) (lambda () (string->json content))))
+                            (summary (if (table? parsed)
+                                         (list->table
+                                           (list (cons "id" (table-ref parsed "id" (get-base file)))
+                                                 (cons "title" (table-ref parsed "title" "Untitled Session"))
+                                                 (cons "createdAt" (table-ref parsed "createdAt" 0))
+                                                 (cons "updatedAt" (table-ref parsed "updatedAt" 0))
+                                                 (cons "responseId" (table-ref parsed "responseId" #f))
+                                                 (cons "tokenCount" (table-ref parsed "tokenCount" 0))
+                                                 (cons "context" (table-ref parsed "context" #f))
+                                                 (cons "messageCount" (let ((m (table-ref parsed "messages" '())))
+                                                                        (if (list? m) (length m) 0)))))
+                                       #f)))
+                       (loop (cdr scan) (if summary (cons summary acc) acc)))
+                   (loop (cdr scan) acc)))))))
+    (send-json-response client-port 200 (list->table (list (cons "sessions" summaries))))))
+
+
+(definition (handle-get-session client-port session-id)
+  (let ((file (session-file-path session-id)))
+    (if (exists? file)
+        (let ((content (call-with-input-file (path-settings file char-encoding: 'UTF)
+                         (lambda (p) (read-line p #f)))))
+          (if (and content (> (string-length content) 0))
+              (let ((parsed (with-exception-catcher (lambda (e) #f) (lambda () (string->json content)))))
+                (if parsed
+                    (send-json-response client-port 200 parsed)
+                  (send-json-response client-port 500 (list->table (list (cons "error" "Malformed session JSON"))))))
+            (send-json-response client-port 404 (list->table (list (cons "error" "Session empty"))))))
+      (send-json-response client-port 404 (list->table (list (cons "error" "Session not found")))))))
+
+
+(definition (handle-save-session client-port session-id body-str)
+  (let ((file (session-file-path session-id)))
+    (call-with-output-file (path-settings file char-encoding: 'UTF)
+      (lambda (p)
+        (display body-str p)))
+    (send-json-response client-port 200 (list->table (list (cons "status" "saved") (cons "id" session-id))))))
+
+
+(definition (handle-delete-session client-port session-id)
+  (let ((file (session-file-path session-id))
+        (trash (trash-file-path session-id)))
+    (if (exists? file)
+        (begin
+          (copy-file file trash)
+          (delete file)
+          (send-json-response client-port 200 (list->table (list (cons "status" "deleted") (cons "id" session-id)))))
+      (send-json-response client-port 404 (list->table (list (cons "error" "Session not found")))))))
+
+
+;;;
+;;;; Request Dispatch
+;;;
+
+(definition (handle-http-connection client-port)
+  (let ((raw-line (read-line client-port)))
+    (unless (eof-object? raw-line)
+      (let* ((line (trim-cr raw-line))
+             (space1 (string-find line #\space)))
+        (when space1
+          (let* ((method (upcase (substring line 0 space1)))
+                 (rest (trim-whitespace (substring line (+ space1 1) (string-length line))))
+                 (space2 (string-find rest #\space))
+                 (path (if space2 (substring rest 0 space2) rest))
+                 (headers (read-http-headers client-port))
+                 (content-len-str (cond ((assoc "content-length" headers) => cdr) (else #f)))
+                 (content-len (if content-len-str (string->number content-len-str) 0)))
+            (format :console "Yoda request: {a} {a}~%" method path)
+            (cond
+              ;; Preflight CORS
+              ((equal? method "OPTIONS")
+               (display "HTTP/1.1 204 No Content\r\n" client-port)
+               (send-http-cors-headers client-port)
+               (display "Connection: close\r\n\r\n" client-port)
+               (force-output client-port))
+              
+              ;; Health check
+              ((and (equal? method "GET") (or (equal? path "/health") (equal? path "/health/")))
+               (send-json-response client-port 200
+                                   (list->table (list (cons "status" "ok")
+                                                      (cons "daemon" "yoda")
+                                                      (cons "ready" #t)))))
+
+              ;; Chat SSE query
+              ((and (equal? method "POST") (or (equal? path "/chat") (equal? path "/chat/")))
+               (let* ((body-str (read-http-body client-port content-len))
+                      (body-json (if (> (string-length body-str) 0)
+                                     (string->json body-str)
+                                   (list->table '()))))
+                 (handle-chat-request client-port body-json)))
+
+              ;; Compact SSE query
+              ((and (equal? method "POST") (or (equal? path "/compact") (equal? path "/compact/")))
+               (let* ((body-str (read-http-body client-port content-len))
+                      (body-json (if (> (string-length body-str) 0)
+                                     (string->json body-str)
+                                   (list->table '()))))
+                 (handle-compact-request client-port body-json)))
+
+              ;; List all sessions
+              ((and (equal? method "GET") (or (equal? path "/sessions") (equal? path "/sessions/")))
+               (handle-get-sessions client-port))
+
+              ;; Single session operations: /sessions/:id
+              ((string-starts-with? path "/sessions/")
+               (let ((session-id (substring path 10 (string-length path))))
+                 (cond
+                   ((equal? method "GET")
+                    (handle-get-session client-port session-id))
+                   ((equal? method "POST")
+                    (let ((body-str (read-http-body client-port content-len)))
+                      (handle-save-session client-port session-id body-str)))
+                   ((equal? method "DELETE")
+                    (handle-delete-session client-port session-id))
+                   (else
+                    (send-json-response client-port 405 (list->table (list (cons "error" "Method Not Allowed"))))))))
+
+              ;; Not found
+              (else
+               (send-json-response client-port 404
+                                   (list->table (list (cons "error" "Not Found")
+                                                      (cons "path" path))))))))))))
+
+
+;;;
+;;;; Server Lifecycle
+;;;
+
+(definition public (start-yoda-server (port: port default-yoda-port))
+  (stop-yoda-server)
+  (let ((server-socket (open-tcp-server (list server-address: "127.0.0.1"
+                                              port-number: port
+                                              reuse-address: #t))))
+    (set! *yoda-server-port* server-socket)
+    (set! *yoda-running?* #t)
+    (thread-start!
+      (make-thread
+        (lambda ()
+          (format :console "Master Yoda listening on http://127.0.0.1:{a}{%}" port)
+          (let loop ()
+            (when *yoda-running?*
+              (let ((client-port (with-exception-catcher
+                                   (lambda (exc) #f)
+                                   (lambda () (read server-socket)))))
+                (when (and client-port *yoda-running?*)
+                  (thread-start!
+                    (make-thread
+                      (lambda ()
+                        (unwind-protect
+                            (handle-http-connection client-port)
+                          (with-exception-catcher
+                            (lambda (exc) #f)
+                            (lambda () (close-port client-port)))))))
+                  (loop))))))
+        'yoda-server-listener))
+    port))
+
+
+(definition public (stop-yoda-server)
+  (set! *yoda-running?* #f)
+  (when *yoda-server-port*
+    (with-exception-catcher
+      (lambda (exc) #f)
+      (lambda () (close-port *yoda-server-port*)))
+    (set! *yoda-server-port* #f)))
+
+
 (definition protected (ready-yoda)
-  (tell 'yoda 'ready!)
-  (exit)))
+  (start-yoda-server)
+  (format :console "Master Yoda daemon ready and awaiting Avatar commands on port {a}{%}" default-yoda-port))
+
+)
