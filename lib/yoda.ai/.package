@@ -1,0 +1,17 @@
+(package yoda.ai
+  
+  (title "AI")
+  (description "AI")
+  (authors "Guillaume Cartier")
+  (stage experimental)
+  (root "src")
+  (products (yoda.ai (alias ai)
+                     (update yoda.ai)
+                     (dependencies base64
+                                   jazz
+                                   jazz.debugger
+                                   jazz.network
+                                   jazz.presence
+                                   jazz.json)
+                     (test yoda.ai.test)))
+  (project ".project"))

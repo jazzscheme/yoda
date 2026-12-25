@@ -1,0 +1,505 @@
+;;;==============
+;;;  JazzScheme
+;;;==============
+;;;
+;;;; AI Test
+;;;
+;;;  The contents of this file are subject to the Mozilla Public License Version
+;;;  1.1 (the "License"); you may not use this file except in compliance with
+;;;  the License. You may obtain a copy of the License at
+;;;  http://www.mozilla.org/MPL/
+;;;
+;;;  Software distributed under the License is distributed on an "AS IS" basis,
+;;;  WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
+;;;  for the specific language governing rights and limitations under the
+;;;  License.
+;;;
+;;;  The Original Code is JazzScheme.
+;;;
+;;;  The Initial Developer of the Original Code is Guillaume Cartier.
+;;;  Portions created by the Initial Developer are Copyright (C) 1996-2018
+;;;  the Initial Developer. All Rights Reserved.
+;;;
+;;;  Contributor(s):
+;;;
+;;;  Alternatively, the contents of this file may be used under the terms of
+;;;  the GNU General Public License Version 2 or later (the "GPL"), in which
+;;;  case the provisions of the GPL are applicable instead of those above. If
+;;;  you wish to allow use of your version of this file only under the terms of
+;;;  the GPL, and not to allow others to use your version of this file under the
+;;;  terms of the MPL, indicate your decision by deleting the provisions above
+;;;  and replace them with the notice and other provisions required by the GPL.
+;;;  If you do not delete the provisions above, a recipient may use your version
+;;;  of this file under the terms of any one of the MPL or the GPL.
+;;;
+;;;  See www.jazzscheme.org for details.
+
+
+(module yoda.ai.test jazz
+
+
+(import (jazz.io)
+        (jazz.json)
+        (jazz.platform)
+        (yoda.ai))
+
+
+(initialize-aliases)
+
+
+(display "Running jazz.ai tests...\n")
+(force-output (current-output-port))
+
+;; Test 1: Direct gemini-grep across search roots
+(let ((matches (gemini-grep "Agent-Text-View extends")))
+  (assert (string? matches))
+  (assert (string-search matches "Agent-Text-View.jazz"))
+  (display "  [PASS] gemini-grep across search roots\n"))
+
+;; Test 2: Scoped gemini-grep in relative directory
+(let ((matches (gemini-grep "gemini-generate" dir: "jazz/lib/jazz.ai")))
+  (assert (string? matches))
+  (assert (string-search matches "_ai.jazz"))
+  (display "  [PASS] gemini-grep in scoped directory\n"))
+
+;; Test 2b: gemini-locate by glob
+(let ((matches (gemini-locate "*_ai.jazz")))
+  (assert (string? matches))
+  (assert (string-search matches "_ai.jazz"))
+  (display "  [PASS] gemini-locate by glob\n"))
+
+;; Test 2c: gemini-list-directory
+(let ((listing (gemini-list-directory "jazz/lib/jazz.ai/src/jazz/ai")))
+  (assert (string? listing))
+  (assert (string-search listing "test.jazz"))
+  (display "  [PASS] gemini-list-directory\n"))
+(let ((results (gemini-run-actions (list (list->table (list (cons "action" "list_directory")
+                                                           (cons "path" "jazz/lib/jazz.ai")))))))
+  (assert (= (length results) 1))
+  (assert (eq? (caar results) 'list_directory))
+  (assert (string-search (caddar results) "src"))
+  (display "  [PASS] gemini-run-actions with list_directory\n"))
+
+;; Test 2d: native function_call steps map onto action tables
+(let ((action (gemini-call->action
+                (list->table
+                  (list (cons "type" "function_call")
+                        (cons "name" "grep")
+                        (cons "id" "call-1")
+                        (cons "arguments" (list->table (list (cons "pattern" "default-model")))))))))
+  (assert (equal? (table-ref action "action") "grep"))
+  (assert (equal? (table-ref action "pattern") "default-model"))
+  (display "  [PASS] gemini-call->action\n"))
+
+;; Test 2e: gemini-agent-tools schema declaration and gemini-function-result formatting
+(let ((tools (gemini-agent-tools))
+      (result (gemini-function-result
+                (list->table (list (cons "name" "grep") (cons "id" "call-1")))
+                "ok")))
+  (assert (pair? tools))
+  (let ((run-process (let loop ((scan tools))
+                       (cond ((null? scan)
+                              #f)
+                             ((equal? (table-ref (car scan) "name" #f) "run_test")
+                              (car scan))
+                             (else
+                              (loop (cdr scan)))))))
+    (assert (table? run-process))
+    (assert (equal? (table-ref (table-ref run-process "parameters") "required") '("target"))))
+  (assert (equal? (table-ref result "type") "function_result"))
+  (assert (equal? (table-ref result "call_id") "call-1"))
+  (display "  [PASS] gemini-agent-tools and gemini-function-result\n"))
+
+;; Test 2f: blank text detection, nested function calls, and missing call id failure
+(assert (gemini-blank-text? #f))
+(assert (gemini-blank-text? ""))
+(assert (gemini-blank-text? "  \n"))
+(assert (not (gemini-blank-text? "ok")))
+(let ((reply (list->table
+               (list (cons "status" "requires_action")
+                     (cons "steps"
+                           (list (list->table
+                                   (list (cons "type" "model_output")
+                                         (cons "content"
+                                               (list (list->table
+                                                       (list (cons "type" "function_call")
+                                                             (cons "name" "read")
+                                                             (cons "id" "call-2")
+                                                             (cons "arguments"
+                                                                   (list->table
+                                                                     (list (cons "path" "x.jazz")))))))))))))))
+      (failed-id? #f))
+  (assert (equal? (gemini-reply-summary reply) "status=requires_action steps=model_output"))
+  (let ((calls (gemini-function-calls reply)))
+    (assert (= (length calls) 1))
+    (assert (equal? (table-ref (car calls) "name") "read")))
+  (with-exception-catcher
+    (lambda (exc)
+      (set! failed-id? #t))
+    (lambda ()
+      (gemini-function-result (list->table (list (cons "name" "grep"))) "ok")))
+  (assert failed-id?))
+(display "  [PASS] gemini-blank-text? nested function_call and missing call id\n")
+
+;; Test 2g: Overload and quota error detection and formatting
+(assert (gemini-overloaded-error? 503 "UNAVAILABLE" "The model is overloaded. Please try again later."))
+(assert (gemini-overloaded-error? #f #f "gemini is experiencing a high peak of demand and cannot respond"))
+(assert (gemini-quota-error? 429 "RESOURCE_EXHAUSTED" "Resource has been exhausted (e.g. check quota)."))
+(assert (gemini-quota-error? #f #f "Quota exceeded or credits ran out"))
+(let ((overload-msg (gemini-format-error-message 503 "UNAVAILABLE" "The model is overloaded" "Gemini request failed"))
+      (quota-msg (gemini-format-error-message 429 "RESOURCE_EXHAUSTED" "Quota exceeded" "Gemini request failed")))
+  (assert (string-search overload-msg "high peak of demand"))
+  (assert (string-search quota-msg "quota or credits exhausted")))
+(display "  [PASS] gemini overload and quota error detection and formatting\n")
+
+;; Test 4: gemini-read-file with line numbers and ranges
+(let* ((test-file "jazz/lib/jazz.ai/src/jazz/ai/test.jazz")
+       (content (gemini-read-file test-file offset: 1 limit: 2))
+       (tail-content (gemini-read-file test-file offset: -10)))
+  (assert (string? content))
+  (assert (string-search content "1|"))
+  (assert (string? tail-content))
+  (assert (string-search tail-content "passed successfully!"))
+  (display "  [PASS] gemini-read-file with offset and limit\n"))
+
+;; Test 5: gemini-str-replace uniqueness contract and replacement
+(let ((temp-file (get-temporary-file)))
+  (gemini-write-file temp-file "line 1\nreplace_me\nline 3\n")
+  ;; Replace single unique occurrence
+  (gemini-str-replace temp-file "replace_me" "replaced_successfully")
+  (let ((updated (gemini-read-file temp-file)))
+    (assert (string-search updated "replaced_successfully"))
+    (assert (not (string-search updated "replace_me"))))
+  ;; Non-unique without replace-all should raise error
+  (gemini-write-file temp-file "dup\ndup\n")
+  (let ((error-thrown? #f))
+    (with-exception-catcher
+      (lambda (exc)
+        (set! error-thrown? #t))
+      (lambda ()
+        (gemini-str-replace temp-file "dup" "one")))
+    (assert error-thrown?))
+  ;; Clean up temp file
+  (delete temp-file)
+  (display "  [PASS] gemini-str-replace with uniqueness contract\n"))
+
+;; Test 6: move_file and delete_file tools
+(let ((temp-file-1 (get-temporary-file prefix: "test_ai_file_1"))
+      (temp-file-2 (get-temporary-file prefix: "test_ai_file_2")))
+  (when (exists? temp-file-1) (delete temp-file-1))
+  (when (exists? temp-file-2) (delete temp-file-2))
+  ;; Write file 1
+  (gemini-write-file (parse temp-file-1) "Hello Move & Delete")
+  (assert (exists? temp-file-1))
+  ;; Move file 1 to file 2 via gemini-run-actions
+  (let ((results (gemini-run-actions (list (list->table (list (cons "action" "move_file")
+                                                              (cons "source" (parse temp-file-1))
+                                                              (cons "destination" (parse temp-file-2))))))))
+    (assert (not (exists? temp-file-1)))
+    (assert (exists? temp-file-2))
+    (assert (equal? (gemini-read-file (parse temp-file-2) line-numbers?: #f) "Hello Move & Delete")))
+  ;; Delete file 2 via gemini-run-actions
+  (let ((results (gemini-run-actions (list (list->table (list (cons "action" "delete_file")
+                                                              (cons "path" (parse temp-file-2))))))))
+    (assert (not (exists? temp-file-2))))
+  (display "  [PASS] move_file and delete_file actions\n"))
+
+;; Test 7: gemini-find-outer-braces and gemini-parse-reply
+(let ((raw-actions "Here is my plan:\n```json\n{\n  \"thought\": \"Locate Agent-Text-View\",\n  \"actions\": [{\"action\": \"grep\", \"pattern\": \"Agent-Text-View\"}]\n}\n```\nHope that helps!")
+      (raw-answer "```json\n{\n  \"thought\": \"Found answer\",\n  \"answer\": \"It is in Agent-Text-View.jazz\"\n}\n```")
+      (raw-plain "Hello world, pure text!"))
+  (bind (k1 t1 p1) (gemini-parse-reply raw-actions)
+    (assert (eq? k1 'actions))
+    (assert (equal? t1 "Locate Agent-Text-View"))
+    (assert (pair? p1)))
+  (bind (k2 t2 p2) (gemini-parse-reply raw-answer)
+    (assert (eq? k2 'answer))
+    (assert (equal? t2 "Found answer"))
+    (assert (equal? p2 "It is in Agent-Text-View.jazz")))
+  (bind (k3 t3 p3) (gemini-parse-reply raw-plain)
+    (assert (eq? k3 'answer))
+    (assert (equal? p3 "Hello world, pure text!")))
+  (display "  [PASS] gemini-find-outer-braces and gemini-parse-reply\n"))
+
+;; Test 8: gemini-run-actions and gemini-format-observations (errors fail loudly)
+(let* ((actions-table (list (list->table (list (cons "action" "grep") (cons "pattern" "gemini-agent-query")))))
+       (results (gemini-run-actions actions-table)))
+  (assert (= (length results) 1))
+  (let ((r1 (car results)))
+    (assert (eq? (car r1) 'grep)))
+  (let ((obs (gemini-format-observations results)))
+    (assert (string-search obs "[Observation 1: action grep]")))
+  ;; Verify that an invalid action / missing file halts immediately by throwing an error
+  (let ((failed? #f))
+    (with-exception-catcher
+      (lambda (exc) (set! failed? #t))
+      (lambda ()
+        (gemini-run-actions (list (list->table (list (cons "action" "read") (cons "path" "nonexistent_file_xyz.jazz")))))))
+    (assert failed?))
+  (display "  [PASS] gemini-run-actions and gemini-format-observations\n"))
+
+;; Test 8b: gemini-messages->interaction-input converts chat history into structured multi-turn input
+(let* ((history '((user "My favorite color is emerald green.")
+                  (agent "Got it! Emerald green.")
+                  (user "What was my favorite color?")))
+       (input (gemini-messages->interaction-input history "Also, what fruit is yellow?")))
+  (assert (= (length input) 4))
+  (assert (equal? (table-ref (car input) "type" #f) "user_input"))
+  (assert (equal? (table-ref (cadr input) "type" #f) "model_output"))
+  (assert (equal? (table-ref (caddr input) "type" #f) "user_input"))
+  (assert (equal? (table-ref (cadddr input) "type" #f) "user_input"))
+  (display "  [PASS] gemini-messages->interaction-input structure\n"))
+
+;; Test 8c: gemini-user-input with image
+(let* ((sample-table (list->table (list (cons "type" "image")
+                                       (cons "mime_type" "image/png")
+                                       (cons "data" "aGVsbG8="))))
+       (input-with-img (gemini-user-input "Look at this picture" images: (list sample-table)))
+       (parts (table-ref input-with-img "content" '())))
+  (assert (= (length parts) 2))
+  (assert (equal? (table-ref (car parts) "type" #f) "image"))
+  (assert (equal? (table-ref (cadr parts) "type" #f) "text"))
+  (display "  [PASS] gemini-user-input with image\n"))
+
+;; Test 8d: gemini-parse-prompt-interleaved with embedded [image: ...] marker
+(let* ((prompt "Before: [image: nonexistent-test-screenshot.png] After: done")
+       (parsed (gemini-parse-prompt-interleaved prompt)))
+  (assert (= (length parsed) 3))
+  (assert (equal? (table-ref (car parsed) "type" #f) "text"))
+  (assert (equal? (table-ref (car parsed) "text" #f) "Before: "))
+  (assert (equal? (table-ref (cadr parsed) "type" #f) "text"))
+  (assert (equal? (table-ref (cadr parsed) "text" #f) "[Image missing: nonexistent-test-screenshot.png]"))
+  (assert (equal? (table-ref (caddr parsed) "type" #f) "text"))
+  (assert (equal? (table-ref (caddr parsed) "text" #f) " After: done"))
+  (display "  [PASS] gemini-parse-prompt-interleaved with missing and interleaved parts\n"))
+
+;; Test 8e: gemini token usage extraction and cost estimation
+(let ((metadata (list->table
+                  (list (cons "promptTokenCount" 40000)
+                        (cons "cachedContentTokenCount" 30000)
+                        (cons "candidatesTokenCount" 2000)
+                        (cons "totalTokenCount" 42000)))))
+  (assert (= (gemini-prompt-tokens metadata) 40000))
+  (assert (= (gemini-cached-tokens metadata) 30000))
+  (assert (= (gemini-output-tokens metadata) 2000))
+  (assert (= (gemini-tokens metadata) 42000))
+  ;; 10k uncached prompt @ $0.10/M = $0.001
+  ;; 30k cached prompt @ $0.025/M = $0.00075
+  ;; 2k output @ $0.40/M = $0.0008
+  ;; total = $0.00255
+  (let ((cost (gemini-estimate-cost 40000 2000 cached: 30000)))
+    (assert (> cost 0.0025))
+    (assert (< cost 0.0026)))
+  (display "  [PASS] gemini token usage and cost estimation\n"))
+
+;; Test 9: Live autonomous ReAct loop query
+(display "Testing live autonomous ReAct loop query with gemini-agent-query...\n")
+(force-output (current-output-port))
+(let ((recorded-ids '()))
+  (receive (answer final-resp-id history)
+      (gemini-agent-query
+        "What is the exact string value of default-model defined in jazz.ai? Search for it and tell me."
+        max-turns: 5
+        on-id:
+        (lambda (id)
+          (set! recorded-ids (cons id recorded-ids)))
+        on-status:
+        (lambda (st)
+          (display (string-append "  " st "\n"))
+          (force-output (current-output-port)))
+        on-thought:
+        (lambda (th)
+          (display (string-append "  Agent Thought: " th "\n"))
+          (force-output (current-output-port)))
+        on-action:
+        (lambda (ac)
+          (display (string-append "  Agent Tool Call: " (table-ref ac "action" "?") "\n"))
+          (force-output (current-output-port)))
+        on-observation:
+        (lambda (item output)
+          (display (string-append "  Agent Observation (" (format "{a}" (car item)) "):\n"))
+          (display output)
+          (newline)
+          (force-output (current-output-port)))
+        on-tokens:
+        (lambda (tokens (prompt-toks #f) (cached-toks #f) (output-toks #f) (cost #f))
+          (display (string-append "  Agent Tokens: " (format "{a}" tokens)
+                                  " prompt: " (format "{a}" prompt-toks)
+                                  " cached: " (format "{a}" cached-toks)
+                                  " output: " (format "{a}" output-toks)
+                                  " cost: " (format "{a}" cost) "\n"))
+          (force-output (current-output-port))))
+    (assert (string? answer))
+    (assert (string-search answer "gemini-3.8-flash"))
+    (assert (string? final-resp-id))
+    (assert (pair? recorded-ids))
+    (assert (string? (car recorded-ids)))
+    (display "  Agent Final Answer:\n")
+    (display answer)
+    (newline)
+    (display "  [PASS] Live ReAct loop query and on-id tracking\n")
+    (force-output (current-output-port))))
+
+;; Test 10: gemini-run-process and structured RUN_TEST action
+(display "Testing gemini-run-process on 'agent'...\n")
+(force-output (current-output-port))
+(receive (output status failed?) (gemini-run-process 'agent)
+  (assert (= status 0))
+  (assert (not failed?))
+  (assert (string-search output "All jazz.agent tests passed successfully!"))
+  (display "  [PASS] gemini-run-process 'agent'\n"))
+
+(let* ((action-table (list (list->table (list (cons "action" "run_test") (cons "product" "agent")))))
+       (results (gemini-run-actions action-table)))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'run_test))
+    (assert (string-search (caddr r) "All jazz.agent tests passed successfully!")))
+  (display "  [PASS] gemini-run-actions with RUN_TEST\n"))
+
+;; Test 10a: missing run_test target is a loud error
+(let ((failed? #f))
+  (with-exception-catcher
+    (lambda (exc)
+      (set! failed? #t))
+    (lambda ()
+      (gemini-run-actions (list (list->table (list (cons "action" "run_test")
+                                                   (cons "test_name" "")))))))
+  (assert failed?)
+  (display "  [PASS] gemini-run-actions missing run_test target fails loud\n"))
+
+;; Test 10b: gemini-run-process executing a script file directly
+(let ((temp-script (get-temporary-file extension: "jazz")))
+  (gemini-write-file temp-script "(display \"Hello from JazzScheme!\\n\")\n")
+  (receive (out stat fail?) (gemini-run-process (parse temp-script))
+    (assert (= stat 0))
+    (assert (not fail?))
+    (assert (string-search out "Hello from JazzScheme!"))
+    (display "  [PASS] gemini-run-process with direct script file\n"))
+  (delete temp-script))
+
+;; Test 10c: search_definitions action
+(let ((results (gemini-run-actions (list (list->table (list (cons "action" "search_definitions")
+                                                            (cons "pattern" "ai-search-definitions")))))))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'search_definitions))
+    (assert (string? (caddr r))))
+  (display "  [PASS] gemini-run-actions with search_definitions\n"))
+
+;; Test 10d: search_references action
+(let ((results (gemini-run-actions (list (list->table (list (cons "action" "search_references")
+                                                            (cons "pattern" "ai-search-references")))))))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'search_references))
+    (assert (string? (caddr r))))
+   (display "  [PASS] gemini-run-actions with search_references\n"))
+
+;; Test 10e: gsc tool action
+(let ((results (gemini-run-actions (list (list->table (list (cons "action" "gsc")
+                                                            (cons "args" "-e \"(display (+ 40 2)) (newline)\"")))))))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'gsc))
+    (assert (string-search (caddr r) "42")))
+  (display "  [PASS] gemini-run-actions with gsc\n"))
+
+;; Test 10f: debug_processes action
+(let ((results (gemini-run-actions (list (list->table (list (cons "action" "debug_processes")))))))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'debug_processes))
+    (assert (string? (caddr r))))
+  (display "  [PASS] gemini-run-actions with debug_processes\n"))
+
+;; Test 10g: run_test and debug_process actions
+(let* ((action-table (list (list->table (list (cons "action" "run_test") (cons "target" "yoda.lab")))))
+       (results (gemini-run-actions action-table)))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'run_test))
+    (assert (string-search (caddr r) "All yoda.lab tests passed successfully!")))
+  (display "  [PASS] gemini-run-actions with run_test\n"))
+
+(let* ((action-table (list (list->table (list (cons "action" "debug_process") (cons "target" "yoda.lab")))))
+       (results (gemini-run-actions action-table)))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'debug_process))
+    (assert (string-search (caddr r) "Spawned debuggee 'yoda.lab' attached to debugger at localhost:")))
+  (display "  [PASS] gemini-run-actions with debug_process\n"))
+
+;; Test 10h: debug_stack action
+(let* ((action-table (list (list->table (list (cons "action" "debug_stack")
+                                             (cons "process" "non-existent")
+                                             (cons "thread" "none")
+                                             (cons "start_frame" 0)
+                                             (cons "frame_count" 5)
+                                             (cons "include_variables" #t)))))
+       (results (gemini-run-actions action-table)))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'debug_stack))
+    (assert (string? (caddr r))))
+  (display "  [PASS] gemini-run-actions with debug_stack\n"))
+
+;; Test 10i: debug_quit action
+(let* ((action-table (list (list->table (list (cons "action" "debug_quit")
+                                             (cons "process" "non-existent")))))
+       (results (gemini-run-actions action-table)))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'debug_quit))
+    (assert (string-search (caddr r) "not found")))
+  (let* ((action-table-jedi (list (list->table (list (cons "action" "debug_quit")
+                                                     (cons "process" "Jedi")))))
+         (results-jedi (gemini-run-actions action-table-jedi)))
+    (assert (equal? (caddr (car results-jedi)) "Refusing to quit Jedi IDE process.")))
+  (display "  [PASS] gemini-run-actions with debug_quit\n"))
+
+;; Test 10j: debug_evaluate action
+(let* ((action-table (list (list->table (list (cons "action" "debug_evaluate")
+                                             (cons "process" "non-existent")
+                                             (cons "code" "(+ 1 1)")
+                                             (cons "container" "/tmp/test.jazz")
+                                             (cons "line" 0)
+                                             (cons "col" 0)
+                                             (cons "syntax" "jazz")))))
+       (results (gemini-run-actions action-table)))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'debug_evaluate))
+    (assert (string-search (caddr r) "not found")))
+  (display "  [PASS] gemini-run-actions with debug_evaluate\n"))
+
+;; Test 11: Modular agent profiles and system prompts
+(let ((coder-prompt (get-agent-system-prompt 'coder))
+      (asst-prompt (get-agent-system-prompt 'assistant)))
+  (assert (string? coder-prompt))
+  (assert (string-search coder-prompt "Principal Software Engineer"))
+  (assert (string-search coder-prompt "Test-Driven Self-Correction Loop"))
+  (assert (string? asst-prompt))
+  (assert (string-search asst-prompt "expert guide for JazzScheme"))
+  ;; Custom registered profile
+  (register-agent-profile 'reviewer "You are a Code Reviewer.")
+  (assert (equal? (get-agent-system-prompt 'reviewer) "You are a Code Reviewer."))
+  (display "  [PASS] Modular agent profiles and system prompts\n"))
+
+;; Test 12: gemini-agent-query cancellation
+(let ((error-raised? #f))
+  (with-exception-catcher
+    (lambda (exc)
+      (set! error-raised? #t))
+    (lambda ()
+      (gemini-agent-query
+        "Please read every file in the repository."
+        cancelled?: (lambda () #t))))
+  (assert error-raised?)
+  (display "  [PASS] gemini-agent-query cancelled successfully\n"))
+
+(display "All jazz.ai tests passed successfully!\n")
+(force-output (current-output-port))
+
+
+)
