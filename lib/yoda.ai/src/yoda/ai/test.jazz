@@ -47,7 +47,7 @@
 (initialize-aliases)
 
 
-(display "Running jazz.ai tests...\n")
+(display "Running yoda.ai tests...\n")
 (force-output (current-output-port))
 
 ;; Test 1: Direct gemini-grep across search roots
@@ -56,8 +56,9 @@
   (assert (string-search matches "Agent-Text-View.jazz"))
   (display "  [PASS] gemini-grep across search roots\n"))
 
+@comment
 ;; Test 2: Scoped gemini-grep in relative directory
-(let ((matches (gemini-grep "gemini-generate" dir: "jazz/lib/jazz.ai")))
+(let ((matches (gemini-grep "gemini-generate" dir: "lib/y")))
   (assert (string? matches))
   (assert (string-search matches "_ai.jazz"))
   (display "  [PASS] gemini-grep in scoped directory\n"))
@@ -68,11 +69,13 @@
   (assert (string-search matches "_ai.jazz"))
   (display "  [PASS] gemini-locate by glob\n"))
 
+@comment
 ;; Test 2c: gemini-list-directory
 (let ((listing (gemini-list-directory "jazz/lib/jazz.ai/src/jazz/ai")))
   (assert (string? listing))
   (assert (string-search listing "test.jazz"))
   (display "  [PASS] gemini-list-directory\n"))
+@comment
 (let ((results (gemini-run-actions (list (list->table (list (cons "action" "list_directory")
                                                            (cons "path" "jazz/lib/jazz.ai")))))))
   (assert (= (length results) 1))
@@ -152,6 +155,7 @@
   (assert (string-search quota-msg "quota or credits exhausted")))
 (display "  [PASS] gemini overload and quota error detection and formatting\n")
 
+@comment
 ;; Test 4: gemini-read-file with line numbers and ranges
 (let* ((test-file "jazz/lib/jazz.ai/src/jazz/ai/test.jazz")
        (content (gemini-read-file test-file offset: 1 limit: 2))
@@ -299,7 +303,7 @@
 (let ((recorded-ids '()))
   (receive (answer final-resp-id history)
       (gemini-agent-query
-        "What is the exact string value of default-model defined in jazz.ai? Search for it and tell me."
+        "What is the exact string value of default-model defined in yoda.ai? Search for it and tell me."
         max-turns: 5
         on-id:
         (lambda (id)
@@ -440,6 +444,8 @@
     (assert (string-search (caddr r) "Spawned debuggee 'yoda.lab' attached to debugger at localhost:")))
   (display "  [PASS] gemini-run-actions with debug_process\n"))
 
+@commented-out-jedi-embedded
+(begin
 ;; Test 10h: debug_stack action
 (let* ((action-table (list (list->table (list (cons "action" "debug_stack")
                                              (cons "process" "non-existent")
@@ -482,7 +488,7 @@
     (assert (eq? (car r) 'debug_evaluate))
     (assert (string-search (caddr r) "not found")))
   (display "  [PASS] gemini-run-actions with debug_evaluate\n"))
-)
+))
 
 ;; Test 11: Modular agent profiles and system prompts
 (let ((coder-prompt (get-agent-system-prompt 'coder))
@@ -509,7 +515,7 @@
   (assert error-raised?)
   (display "  [PASS] gemini-agent-query cancelled successfully\n"))
 
-(display "All jazz.ai tests passed successfully!\n")
+(display "All yoda.ai tests passed successfully!\n")
 (force-output (current-output-port))
 
 

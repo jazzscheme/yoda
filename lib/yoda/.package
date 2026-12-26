@@ -14,10 +14,10 @@
                           yoda.run)
                   (dependencies scheme
                                 jazz
-                                jazz.ai
                                 jazz.debuggee
                                 jazz.debugger
                                 jazz.evaluate
                                 jazz.io
-                                jazz.platform)))
+                                jazz.platform
+                                yoda.ai)))
   (project ".project"))

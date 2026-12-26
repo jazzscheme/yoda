@@ -9,10 +9,10 @@
 (module yoda jazz
 
 
-(import (jazz.ai)
-        (jazz.io)
+(import (jazz.io)
         (jazz.json)
         (jazz.network)
+        (yoda.ai)
         (time))
 
 
